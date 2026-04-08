@@ -1,0 +1,157 @@
+初期化処理（initialize()を実行）
+
+初期化処理によって以下のセッションデータが生成
+messages = []（会話履歴データを持たせるリスト（画面表示用））
+chat_history = []（会話履歴データを持たせるリスト（LLMに渡す用））
+total_tokens = 0（会話履歴の合計トークン数を加算する用の変数）
+feedback_yes_flg = False（フィードバックボタンで「はい」を押下した後にThanksメッセージを表示するためのフラグ）
+feedback_no_flg = False（フィードバックボタンで「いいえ」を押下した後にフィードバック入力エリアを表示するためのフラグ）
+answer_flg = False（LLMによる回答生成後、フィードバックボタンを表示するためのフラグ）
+dissatisfied_reason = ""（フィードバックボタンで「いいえ」を押下した後にフィードバック内容を受け付ける変数）
+feedback_no_reason_send_flg = False（フィードバック送信後にThanksメッセージを表示するためのフラグ）
+session_id = ランダムな一意IDをハイフン無しの文字列で取得する
+enc = 消費トークン数カウント用オブジェクト
+llm = LLM
+company_doc_chain = 「会社」に関するRAG検索と回答を行うChain
+service_doc_chaon = 「サービス」に関するRAG検索と回答を行うChain
+customer_doc_chain = 「顧客」に関するRAG検索と回答を行うChain
+rag_chain = 「全データ」からRAG検索と回答を行うChain
+agent_executor = 「会社」「サービス」「顧客」に関するRAG検索Toolと、Web検索Toolの合わせて４Tool持ちエージェント
+
+
+初期表示
+タイトル表示→サイドバー表示→AIメッセージの初期表示
+
+スタイリング処理
+画面装飾を行う「CSS」を記述
+
+チャット入力の受付
+chat_message = ユーザー入力値
+
+
+会話ログの表示
+会話履歴の内容を表示していき、会話ログの最後でフィードバックエリアの表示を行う
+display_conversation_log(ユーザ入力値)により会話ログの表示
+display_after_feedback_message(ユーザ入力値)によりフィードバックエリアの表示
+
+
+# 会話ログの表示
+def display_conversation_log(ユーザー入力値):
+    messages(会話履歴管理セッションデータ)を回してメッセージオブジェクトを取り出す
+    （messagesの中身は"role"キーと"content"キーが入った辞書型）
+        message["role"]がAIだった場合
+            AIのメッセージ（message["content"]）を表示
+        message["role"]が人間だった場合
+            人間のメッセージ（message["content"]）を表示
+    
+    会話ログを出し切ったらフィードバックエリアの表示
+        display_after_feedback_message(ユーザー入力値)
+
+
+# フィードバックエリアの表示
+def display_after_feedback_message(ユーザー入力値):
+	フィードバック内容（不満足理由）をログに出力するため、ロガー読み込み
+
+    フィードバックNO かつ ユーザー入力値ありの場合
+        （フィードバックエリアの再表示を防ぐための処理。フィードバックを送信せずにチャット入力するとフラグが立ったままになる）
+        feedback_no_flg = False　フィードバックエリア表示のフラグを下ろす
+        
+    フィードバックYESが押されていた場合（feedback_yes_flg = True）
+        「ご満足いただけて良かったです！」を補足表示
+        フィードバックYESフラグを下ろす（feedback_yes_flg = False）
+        
+    フィードバックNOが押されていた場合（feedback_no_flg = True）
+        「ご期待に添えず申し訳ありません」を補足表示
+        フィードバック用テキストエリアを表示
+            dissatisfied_reason = ""で初期化。常に新しい入力エリアを用意
+        送信ボタンが押された場合
+            不満足理由があればログに出力
+            フィードバックNOフラグを下ろす（feedback_no_flg = False）
+            Thanksメッセージフラグを立てる（feedback_no_reason_send_flg = True）
+            画面の再描画（st.rerun）
+
+    フィードバックNO→送信ボタンが押されていた場合（feedback_no_reason_send_flg = True）
+    （Thanksメッセージフラグが立っている場合）
+        Thanksメッセージフラグを下ろす（feedback_no_reason_send_flg = False）
+        「ご回答いただきありがとうございます」を補足表示
+
+
+チャット送信時の処理
+ユーザー入力値が無い場合（チャット未送信の場合）、以下処理をスキップ
+    ユーザー入力のトークン測定(enc)を行い、受付上限を超えているならstop。
+
+    1.ユーザメッセージの表示
+    ユーザアイコンを表示しつつ、chat_messageを表示
+
+
+    2.LLMからの回答取得 or 問い合わせ処理
+    問い合わせモードOFFの場合、LLMに会話履歴を踏まえた回答をしてもらうため、会話履歴の追加処理を行う。
+
+    問い合わせモードOFFの場合
+        AIエージェントを利用する場合
+            ユーザー入力値のトークン数を全体トークン（total_tokens:セッションデータ）に加算
+            AgentExecutor（セッションデータ）にユーザ入力値を入れて実行（resultで受け取る）
+            ユーザ入力（chat_message）とLLM回答（result["output"]）を会話履歴（chat_history:セッションデータ）に追加
+            古い会話履歴を削除
+                LLM回答のトークン数を全体トークン（total_tokens:セッションデータ）に加算
+                全体トークン数が上限値(1000)を下回るまで会話履歴削除ループ
+        AIエージェントを利用しない場合
+            全ドキュメントが格納されたRAG_chain（セッションデータ）にユーザ入力を入れて実行(resultで受け取る)
+            ユーザ入力（chat_message）とLLM回答（result["answer"]）を会話履歴（chat_history:セッションデータ）に追加
+        RAG参照先データに基づいた回答が行われた場合のみ、answer_flgをTrueに
+            RAG参照先に基づいた回答か否かは、LLMがプロンプトで指示した固定値を返すかどうかで判定可能
+            answer_flg : LLMによる回答生成後、フィードバックボタンを表示するためのフラグ
+        
+    問い合わせモードONの場合
+        notice_slack(chat_message)を実行（問い合わせ内容に対する回答生成とSlackへの通知）
+        result = CONTACT_THANKS_MESSAGE（問い合わせ送信が完了した旨を伝えるメッセージ）
+
+
+    3.LLMからの回答表示
+        display_llm_response(LLMからの回答)を実行
+
+        # LLMからの回答表示
+        def display_llm_response(result)
+            LLMからの回答(result)を画面に表示
+            問い合わせモードOFFかつ参照先データに基づいた回答が行われた場合
+            （CONTACT_MODE_OFF + answer_flg = True）
+            「この回答は役立ちましたか？フィードバックにより回答精度向上します」を弱めに表示（補足表示）
+
+
+    4.会話ログへの追加
+        messages（会話履歴管理セッションデータ）に辞書内包型List形式で会話ログ保存
+        role : 誰のメッセージか, content : メッセージ内容
+        {role : user, content : chat_message},{role : assistant, content : result}
+
+
+    5.ユーザーフィードバックのボタン表示
+        問い合わせモードOFFの場合
+            display_feedback_button()を実行
+    
+        # ユーザーフィードバックのボタン表示
+        def display_feedback_button():
+            参照先データに基づく回答が行われた場合（answer_flg = True）
+                col1 = 1, col2 = 1, col3 = 5
+
+                with col1:
+                    フィードバックYESが押された場合
+                    ロガーに「回答に満足した」を出力
+                    再度フィードバックボタンが表示されないようにフラグを下ろす
+                    （answer_flg = False）
+                    Thanksメッセージを表示するためのフラグを立てる
+                    （feedback_yes_flg = True）
+                    画面の再描画（st.rerun()）
+
+                with col2:
+                    フィードバックNOが押された場合
+                    ロガーに「回答に満足しなかった」を出力
+                    再度フィードバックボタンが表示されないようにフラグを下ろす	
+                    （answer_flg = False）
+                    フィードバックの入力エリアを表示するためのフラグを立てる
+                    （feedback_no_flg = True）
+                    画面の再描画（st.rerun）
+
+補足
+AIエージェントからの回答→result[“output”]
+Chainからの回答→result[“answer”]
+LLMからの回答→result.content

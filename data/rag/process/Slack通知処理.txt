@@ -1,0 +1,150 @@
+notice_slack()からの大まかな流れ
+・従業員情報と問い合わせ対応履歴読み込み
+・各従業員に問い合わせ対応履歴がくっついた結合テキスト生成
+・ベクトル検索とキーワード検索両用のRetrieverを生成
+・Retrieverを実行し、関連性の高い従業員ドキュメントを取得し、context化
+・context(ドキュメント), query(ユーザ入力), format_instruction(出力の型指定)を埋め込んだprompt_templateをllmに投げる
+・返却された回答（従業員IDリスト）に対してoutput_parser.parseによりList型に変換
+・関連性が「特に」高い従業員IDリストと関連性が高い従業員情報リストの照合を行い、関連性が「特に」高い従業員情報リストを取得
+・関連性が「特に」高い従業員情報リストからSlackIDリストを抜き取り、<@SlackID> <@SlackID> ...に整形
+・関連性が「特に」高い従業員情報リストをcontext化
+・query、context、現在日時を埋め込んだPromptTemplate作成
+・Slackに投稿する内容をLLMに回答させる
+・回答結果にメンション可能な形のSlackIDリストを仕込む
+・回答結果をSlack APIを使用して投稿
+
+
+スラック通知用関数
+notice_slack(chat_message)
+    従業員情報と問い合わせ対応履歴csvを読み込み、Windows対応化
+    問い合わせ内容と関連性が高い従業員情報を取得するために、参照先データを整形
+		（adjust_reference_data(従業員情報, 問い合わせ対応履歴)呼び出し）
+		docs_all =（全従業員の情報 + 問い合わせ対応履歴をゲット）
+	形態素解析による日本語の単語分割を行うため、参照先データからテキストのみを抽出
+    	docs_allからpage_contentのみを抽出してdocs_all_page_contentsに追加
+    意味検索とキーワード検索両方のRetrieverを作成（EnsembleRetriever）
+		docs_all：意味検索用Retriever作成に使用
+		docs_all_page_contents：キーワード検索用Retriever作成に使用
+		(bm25_retriever作成時にpreprocess_func(日本語形態素解析)使用)
+    問い合わせ内容と関連性の高い従業員情報を取得(retriever実行)
+		employees = retriever.invoke(ユーザ入力値)
+    プロンプトに埋め込むために従業員情報ドキュメントをcontext化（文字列化）
+		context = (get_context(employees)呼び出し)
+    query、context、format_instructionを埋め込めるプロンプト定義
+    フォーマット文字列を生成（List型のoutput_parserをformat_instructionへ）
+    query, context, format_instructionをprompt_templateに埋め込み、llmに投げる
+		employee_id_response = llm（問い合わせ内容とより関連性の高い従業員IDがカンマ区切りで返ってくる）
+		employee_ids = output_parser.parseにより、llmからのレスポンスをList化
+    関連性「高」の従業員情報と関連性「特高」の従業員IDリストを照合して関連性「特高」の従業員情報を取得
+		target_employees = （get_target_employees(employees, employee_ids)呼び出し）
+    関連性が「特高」の従業員情報の中からSlackIDのみを抽出
+		slack_ids = （get_slack_ids(target_employees)呼び出し）
+    抽出したSlackIDをメンション可能な連結テキストに変換
+		slack_id_text = （create_slack_id_text(slack_ids)呼び出し）
+    プロンプトに埋め込むために関連性が「特高」の従業員情報ドキュメントをcontext化（文字列化）
+		context = (get_context(target_employees)呼び出し)
+    現在日時を取得（get_datetime()呼び出し）
+    query, context, 現在日時をprompt_templateに埋め込み、llmに投げる
+		response = llm（問い合わせに対する解決策の提示及び適正担当者の選定理由テキストが返ってくる）
+		レスポンスからテキストだけを抽出（result = response.content）
+	回答結果にSlackメンション用のSlackIDリストを仕込む
+		final_text = slack_id_text + 改行 + result
+    Slack通知の実行
+		send_slack_message(final_text)
+
+
+スラック通知用の参照先データの整形
+def adjust_reference_data(docs, docs_history):
+従業員情報を全てループ
+	従業員情報の辞書化（従業員ID : E001, 名前 : 加藤…）
+	辞書化したデータから従業員IDのみを抜き取って控える
+		employee_id = row_doct["従業員ID"]
+	問い合わせ対応履歴を全てループ
+		取得した従業員ID（employee_id）に紐づく問い合わせ対応履歴を全て取得。
+		same_employee_inquiriesリストに該当する問い合わせ履歴を順次追加。
+	
+	if 該当従業員の問い合わせ対応履歴が存在する(same_employee_inquiries)
+		従業員情報と問い合わせ対応履歴の結合テキストを生成（new_docとして保存）
+	else なければ
+		new_docに従業員情報のみ保存
+	docs_all[]にnew_doc(従業員情報+問い合わせ対応履歴)を追加
+
+	Return docs_all(全従業員の情報 + 問い合わせ対応履歴)
+
+
+問い合わせ内容と関連性が「特に」高い従業員情報一覧の取得
+def get_target_employees(employees, employee_ids):
+　employees : 問い合わせ内容と関連性が高い従業員情報一覧
+　employee_ids : 問い合わせ内容と関連性が「特に」高い従業員ID一覧
+
+	target_employees = []
+	duplicate_check = []
+
+	employeesをループ
+		従業員IDを抽出してemployee_idに保存
+		if employee_idsにemployee_idが存在すればTrue
+			if duplicate_checkに重複が存在すれば処理をスキップ
+			duplicate_checkにemployee_idを追加
+			target_employeesにemployeeを追加
+
+	Return target_employees(問い合わせ内容と関連性が「特に」高い従業員情報一覧)
+
+
+関連性が「特に」高い従業員情報の中から、SlackIDのみを抽出
+def get_slack_ids(target_employees):
+	slack_ids = []
+
+	target_employeesをループ
+		SlackIDの位置から切り出しを行い、SlackIDのみを抽出
+		slack_idsにslack_idを追加
+
+	Return slack_ids(関連性が「特に」高い従業員情報の中からSlackIDのみを抽出したList)
+
+
+メンション可能なSlackID連結テキストを返す
+def create_slack_id_text(slack_ids):
+	slack_id_text = ""
+
+	slack_idsをループ
+		slack_id_textに"<@UXXXXXXXXXX> "形式で追加
+
+	Return slack_id_text(メンション可能なSlackIDリスト)
+
+
+プロンプトに埋め込むための従業員情報テキスト（context）の生成
+（ドキュメント型からテキスト化。付随情報も付加）
+def get_context(docs):
+	ループ処理でドキュメント群(docs)からインデックス(i)start=1でドキュメントを取り出す
+		context = “”を定義
+		contextに===\n {i}人目の従業員情報\n ===\n doc.page_content + \n\nを入れる
+	Return context
+
+
+現在日時を取得
+def get_datetime():
+	dt_now = datetime.datetime.now()
+	now_datetime = dt_now.strftime(‘%Y年%m月%d日 %H:%M:%S’)
+
+	Return now_datetime
+
+
+形態素解析による日本語の単語分割
+def preprocess_func(text):
+	tokenizer_obj = dictionary.Dictionary(dict="full").create()
+	↑日本語辞書（full）を使って文章を単語に分解するツールを生成
+	mode = tokenizer.Tokenizer.SplitMode.A
+	↑単語分割の粗さを指定（A…細かい(Recall重視。取りこぼし防止)、B…中、C…粗い(Precision重視。意味検索重視で精度高め)）
+	tokens  = 0tokenizer_obj.tokenize(text, mode)
+	↑受け取ったtext（List型）をmodeAで単語分割とtokenオブジェクト化
+	words = [token.surface() for token in tokens]
+	↑Tokenオブジェクトを元の文字列に戻している
+	words = list(set(words))
+	↑単語の重複削除後、List型に戻す
+
+	Return words
+
+
+Slackにメッセージを送信する
+def send_slack_message(message: str):
+	スラッククライアント用意
+	クライアント使用して指定のSlackチャンネルに受け取ったmessageを送信

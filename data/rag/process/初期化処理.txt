@@ -1,0 +1,171 @@
+◯初期化処理
+initialize()が実行される
+initialize関数の中身
+    initialize_session_state()を実行（初期化データの用意）
+    initialize_session_id()を実行（ログ出力用にセッションIDを生成）
+    initialize_logger()を実行（ログ出力の設定）
+    initialize_agent_executor()の実行（Agent Executorを作成）
+
+
+# 初期化データの用意
+def initialize_session_state():
+    セッションデータが無い（初期化処理が済んでない）場合のみ以下処理を実行
+        以下のセッションデータを持たせる
+        messages = []（会話履歴データを持たせるリスト（画面表示用））
+        chat_history = []（会話履歴データを持たせるリスト（LLMに渡す用））
+        total_tokens = 0（会話履歴の合計トークン数を加算する用の変数）
+        feesback_yes_flg = False（フィードバックボタンで「はい」を押下した後にThanksメッセージを表示するためのフラグ）
+        feesback_no_flg = False（フィードバックボタンで「いいえ」を押下した後にフィードバック入力エリアを表示するためのフラグ）
+        answer_flg = False（LLMによる回答生成後、フィードバックボタンを表示するためのフラグ）
+        dissatisfied_reason = ""（フィードバックボタンで「いいえ」を押下した後にフィードバック内容を受け付ける変数）
+        feedback_no_reason_send_flg = False（フィードバック送信後にThanksメッセージを表示するためのフラグ）
+
+
+# ログ出力用にセッションIDの生成
+def initialize_session_id():
+    セッションデータが無い（初期化処理が済んでない）場合のみ以下処理を実行
+        以下のセッションデータを持たせる
+        session_id = uuid4().hex（ランダムな一意IDをハイフン無しの文字列で取得する）
+
+
+# ログ出力の設定
+def initialize_logger():
+    ログファイルを置くためのディレクトリを作成（すでに存在すれば無視）
+    ロガーがハンドラーをすでに持っていた場合、以下処理をスキップ
+    ログハンドラーを生成
+        TimedRotatingFileHnadlerによって指定タイミングで新しいログファイルに切り替え
+        保存先指定 : logs/application.log
+        when = "D"（S:秒毎、M:分毎、H:時間毎、D:日毎、midnight:深夜0時）切り替えタイミングの指定
+        encoding = "utf8" 日本語ログ対応
+
+        1日毎にログファイルが生成される。最新ログ→「application.log」過去ログ→「application.log.2026-XX-XX」
+    
+    フォーマッターを生成
+        [%(levelname)s] %(asctime)s line %(lineno)s, in %(funcName)s, session_id=xxx: %(message)s
+        [%(levelname)s] ログレベル [INFO][ERROR][WARNING]
+        %(asctime)s 時刻 2026-XX-XX 18:30:50,123
+        line %(lineno)s コードの行番号「どこで発生したか」特定できる
+        %(funcName)s 関数名「発生箇所の関数名」が特定できる
+        session_id=セッションに持たせたsession_id ログイン中ユーザのセッションIDが特定できる
+        %(message)s 実際のログ内容 logger.info(出力したいメッセージ)
+    
+    ログハンドラーにフォーマッターをセット
+    どのレベル以上のログを出すか決めるフィルター logger.setLevel(logging.INFO)
+        DEBUG:開発用の細かいログ、INFO:通常の動作ログ、WARNING:注意、ERROR:エラー、CRITICAL:致命的
+        setLevel 「INFO」の場合、DEBUGは出ない。INFO、WARNING、ERROR、CRITICALが出る。
+    ロガーにログハンドラーをセット
+
+
+# Agent Executorを作成
+def initialize_agent_executor():
+    セッションデータが無い（初期化処理が済んでない）場合のみ以下処理を実行
+        消費トークン数カウント用オブジェクトを用意し、セッションに持たせる
+        enc = tiktoken.get_encoding(cl100k_base)
+        LLMをセッションに持たせる
+        llm = ChatOpenAI(モデル, 回答のランダム度, ストリーミング表示)
+
+        各Tool用のChainを作成し、セッションに持たせる（それぞれcreate_rag_chainの実行）
+		個別のDB毎にRAG検索をかける→AIエージェントを使用する　全DBにRAG検索をかける→AIエージェント未使用
+            会社に関するRAG_Chainを作成 db_name=companyをcreate_rag_chainへ渡す（AIエージェント使用）
+            サービスに関するRAG_Chainを作成 db_name=serviceをcreate_rag_chainへ渡す（AIエージェント使用）
+            顧客に関するRAG_Chainを作成 db_name=customerをcreate_rag_chainへ渡す（AIエージェント使用）
+            全てのデータを丸ごと取り込んだRAG_Chainを作成 db_name=allをcreate_rag_chainに渡す（AIエージェントを使わない）
+		
+		Web検索用のToolを設定するためのオブジェクト用意（search = SerpAPIWrapper()）
+
+		Agent Executorに渡すTool群を設定
+		各RAG_Chainはrag_chain.invoke(ユーザ入力値)を実行する関数にラップされており、Tool化されている
+			tools = [
+				run_company_chain(会社RAG　「会社」に関するドキュメント検索と回答を行う),
+				run_service_chain(サービスRAG　「サービス」に関するドキュメント検索と回答を行う),
+				run_customer_chain(顧客RAG　「顧客」に関するドキュメント検索と回答を行う),
+				search.run(Web検索　上記のいずれにも当てはまらないユーザ入力値ならWeb検索と回答を行う)
+			]
+		
+		Agent Executorの作成し、セッションに持たせる
+			セッションに持たせたllm、Tool群を持たせる。最大試行回数は５回に設定。
+			agent=AgentType.ZERO_SHOT_REACT_DESCRIPTION : ReActパターンでツールを使うゼロショットエージェント
+				ZERO_SHOT : 事前の例（few-shot）なしで動く（ツール使用の判断にヒントを与えない。説明文(description)だけで判断。）
+					few-shotの場合、以下の様な例を見せる
+						Q: 天気は？
+						Action: weather_tool
+						Q: 株価は？
+						Action: stock_tool
+				REACT : 考える（Thought）→行動する（Action）→結果を見る（Observation）→また考える
+				DESCRIPTION : ツールの説明文(description)を見て使い方を判断する
+			early_stopping_method="generate" : 回答候補の生成を途中で止めず、最後まで出し切り、その中から回答スコアが高いものを選ぶ
+				（逆にearly_stopping=Trueの場合、複数の回答候補生成中でも良い候補が出た時点で終了する）
+			handle_parsing_errors=True : 出力形式がエージェントの期待値と異なっても、エラーを吐かずに処理を継続させる
+				LangChainのエージェントはLLMからの出力を以下のような形式（ReAct形式）で期待している
+					Thought : ...
+					Action : search
+					Action Input : "Pythonとは"
+				しかしLLMが以下のような回答を行った場合、フォーマットが崩壊する
+					Pythonはプログラミング言語です。
+				このときhandle_parsing_errors=Falseならエラーを吐いて処理が終了してしまうが、Trueの場合、エラーをキャッチしてLLMに再試行させる
+				※Toolはただの文字列を返すだけなので関係無し。エージェント自身のLLMがReAct形式に沿った回答を出せなかった場合に起こる
+
+
+# DB読み込み（or 新規作成）とRAG_Chain作成
+def create_rag_chain(db_name : 会社、サービス、顧客それぞれの固有DB名が引数として渡される)
+
+    データベースがすでに存在している場合、読み込みを行う。変数名「db」としてオブジェクトを受け取る
+		db = Chroma(読み込み先（db_name）, embedding, collection_name)
+
+    データベースが無かった場合、DB新規作成を行う。
+        全データ読み込み（AIエージェント未使用=全データ入りのDBを生成）
+        ユーザが「AIエージェント」を使わない場合、全データRAGからの検索を行いたいため、
+        引数に「all_db」が渡された場合こちらの処理
+            docs_allリストに全てのドキュメントを追加
+        
+        各データ読み込み（AIエージェント使用=各データ毎にDBを生成）
+        ユーザが「AIエージェント」を使う場合、各データRAGからの高精度な検索を行いたいため、
+        引数に「company, service, customer」が渡された場合こちらの処理
+            docs_allリストに特定ドキュメントのみ追加（引数からデータソースのパスを判断）
+        
+        OSがWindowsの場合のUnicode正規化とWindowsが読める文字コードで表現できない文字の除去
+		docs_allリストを回し、各ドキュメントのWindows対応化を行う
+            adjust_string(ドキュメント)
+            sdjust_string(ドキュメントのメタデータ)
+		
+		テキストスプリッターによってドキュメントをチャンク分割
+
+		db = Chroma(DB作成先（db_name）, embedding, チャンク分割されたドキュメント, collection_name)
+	
+	データベースの読み込み（or 新規作成）後、retrieverを生成
+	
+	会話履歴を踏まえたLLM回答ができるrag_chainをretrieverを使って作成
+		history_aware_retriever : 会話履歴を参照し、会話履歴なしでも理解できる独立した１つの入力値を生成し、
+		その入力値を基にRAG検索するretriever（会話履歴と入力値から何を取得すればいいか判断できるRAG検索者）
+		question_answer_chain : 取得したドキュメントを基に、入力値に対して実際に回答するchain
+		rag_chain = history_aware_retriever + question_answer_chain
+	
+	return rag_chain
+
+
+# Windows環境でRAGが正常動作するための処理
+def adjust_string(s : 調整を行う前のテキストが引数として渡される)
+        調整対象は文字列のみであるため、sが数値などの場合、以下処理をスキップ
+		WindowsOSの場合に、Unicode正規化とcp932(Windows用の文字コード)で表現できない文字を除去
+
+		OS名称が「win」で始まる場合（win32やwin64みたいな値の時）
+		if sys.platform.startswith("win"):
+
+			Unicode正規化（例：「が」=「か」+「゛」の２文字として表現されることがあるのを１文字の「が」に戻す）
+			正準等価性：意味、表現が同一だが、文字コードだけが異なる状態
+				解決方法：unicodedata.normalize("NFC", s)一つの正しい形に統一する
+				イメージ：文字コードだけが異なるので文字コードも統一したい（厳密に同一の文字）
+			互換等価性：意味は同一だが、表現と文字コードが異なる状態（例：①→1, ㍑→リットル, Ａ→A）
+				解決方法：unicodedata.normalize("NFKC", s)装飾を削って普通の文字に変換
+				イメージ：「全角・特殊フォントを普通の文字に戻す」（厳密には別物）
+			正準等価性で正規化する理由：見た目も文字コードも統一したいが、装飾文字は装飾文字として表現したいため。
+				（「が」を一度分解し、「か」+「゛」を合成することで、全ての「か」+「゛」を「が」に統一できる。）（①や㍑のままで出力したい）
+			互換等価性で正規化したい場面：検索やユーザ入力の統一をしたい
+				（「Ａ」と「A」、「①」と「1」を同一扱いしたい）
+        	s = unicodedata.normalize('NFC', s)
+
+			encode("cp932"):Windows用の文字コードに変換（エンコード）
+			"ignore":変換できない文字は削除（cp932で表現できない文字は消す）
+			decode("cp932")再び元の文字列に戻す（デコード）
+        	s = s.encode("cp932", "ignore").decode("cp932")
+        	return s
